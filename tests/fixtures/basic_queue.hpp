@@ -1,6 +1,8 @@
 #ifndef __TESTS_FIXTURES_BASIC_QUEUE_HPP__
 #define __TESTS_FIXTURES_BASIC_QUEUE_HPP__
 
+#include <memory>
+
 #include <boost/thread.hpp>
 #include <boost/version.hpp>
 #include <boost/bind.hpp>
@@ -11,6 +13,7 @@
 #include "darner/queue/queue.h"
 #include "darner/queue/iqstream.h"
 #include "darner/queue/oqstream.h"
+#include "darner/storage/leveldb_engine.h"
 
 namespace fixtures {
 
@@ -29,7 +32,8 @@ public:
 #endif
    {
       boost::filesystem::create_directory(tmp_);
-      queue_.reset(new darner::queue(ios_, (tmp_ / "queue").string()));
+      std::unique_ptr<darner::storage_engine> engine(new darner::leveldb_engine());
+      queue_.reset(new darner::queue(ios_, (tmp_ / "queue").string(), std::move(engine)));
    }
 
    virtual ~basic_queue()

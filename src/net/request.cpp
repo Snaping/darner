@@ -41,9 +41,9 @@ request_grammar::request_grammar()
       >> key_name      [phoenix::ref(req.queue) = _1]
       >> *set_option
       >> ' '
-      >> uint_ // flags (ignored)
+      >> uint_         [phoenix::ref(req.priority) = _1]
       >> ' '
-      >> uint_ // expiration (ignored for now)
+      >> uint_         [phoenix::ref(req.delay_ms) = _1]
       >> ' '
       >> uint_         [phoenix::ref(req.num_bytes) = _1];
 

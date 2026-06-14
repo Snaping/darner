@@ -31,6 +31,8 @@ struct request
    bool get_abort;
    bool set_sync;
    size_t wait_ms;
+   unsigned int priority;   // 0-7, higher value = higher priority (was: flags, ignored)
+   unsigned int delay_ms;   // delay in milliseconds, 0 = immediate (was: expiry, ignored)
 };
 
 struct request_grammar : boost::spirit::qi::grammar<std::string::const_iterator>

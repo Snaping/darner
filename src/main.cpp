@@ -9,6 +9,7 @@
 
 #include "darner/util/log.h"
 #include "darner/net/server.hpp"
+#include "darner/cluster/cluster_config.h"
 
 using namespace std;
 using namespace boost;
@@ -30,12 +31,22 @@ int main(int argc, char * argv[])
    // options allow both on command line and in a config file
    int port;
    string data_path;
+   string storage_type;
+   int node_id;
+   string cluster_nodes;
+   int num_partitions;
+   string raft_data_path;
 
    po::options_description config("Configuration");
    config.add_options()
       ("debug", "debug (verbose) output")
       ("port,p", po::value<int>(&port)->default_value(22133), "port upon which to listen")
       ("data,d", po::value<string>(&data_path)->default_value("data"), "data directory")
+      ("storage,s", po::value<string>(&storage_type)->default_value("rocksdb"), "storage engine (rocksdb or leveldb)")
+      ("node-id", po::value<int>(&node_id)->default_value(0), "this node's ID in the cluster (0-based)")
+      ("cluster-nodes", po::value<string>(&cluster_nodes)->default_value(""), "comma-separated cluster node endpoints (host1:port1,host2:port2,...)")
+      ("partitions", po::value<int>(&num_partitions)->default_value(16), "number of topic partitions")
+      ("raft-data", po::value<string>(&raft_data_path)->default_value(""), "path for Raft log storage (default: data_path/raft)")
   ;
 
    po::options_description cmdline_options;
@@ -103,6 +114,30 @@ int main(int argc, char * argv[])
    log::INFO("build: %1% (%2%) v%3% (c) Wavii, Inc.", __DATE__, __TIME__, DARNER_VERSION);
    log::INFO("listening on port: %1%", port);
    log::INFO("data dir: %1%", data_path);
+   log::INFO("storage engine: %1%", storage_type);
+
+   // set up cluster config
+   darner::cluster_config ccfg;
+   ccfg.node_id = node_id;
+   ccfg.num_partitions = num_partitions;
+   if (raft_data_path.empty())
+      ccfg.raft_data_path = data_path + "/raft";
+   else
+      ccfg.raft_data_path = raft_data_path;
+
+   bool cluster_mode = !cluster_nodes.empty();
+   if (cluster_mode)
+   {
+      ccfg.parse_cluster_nodes(cluster_nodes);
+      ccfg.node_endpoint = cluster_nodes.empty() ? "localhost" : ccfg.cluster_nodes[node_id].second;
+      log::INFO("cluster mode: node %1% of %2% nodes, %3% partitions",
+                node_id, (int)ccfg.cluster_nodes.size(), num_partitions);
+   }
+   else
+   {
+      log::INFO("standalone mode (no cluster)");
+   }
+
    if (vm.count("debug"))
       log::INFO("debug logging is turned ON");
 
@@ -116,7 +151,7 @@ int main(int argc, char * argv[])
 
    log::INFO("starting up");
 
-   server srv(data_path, port);
+   server srv(data_path, port, storage_type, cluster_mode ? &ccfg : NULL);
 
    // Restore previous signals.
    pthread_sigmask(SIG_SETMASK, &old_mask, 0);

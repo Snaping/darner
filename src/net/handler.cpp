@@ -13,12 +13,14 @@ handler::handler(io_service& ios,
                  request_parser& parser,
                  queue_map& queues,
                  stats& _stats,
-                 queue::size_type chunk_size /* = 1024 */)
+                 queue::size_type chunk_size /* = 1024 */,
+                 partition_manager* pmgr /* = NULL */)
    : chunk_size_(chunk_size),
      socket_(ios),
      parser_(parser),
      queues_(queues),
      stats_(_stats),
+     partition_mgr_(pmgr),
      in_(chunk_size + 2) // make room for \r\n
 {
 }
@@ -114,8 +116,28 @@ void handler::flush_all()
 
 void handler::set()
 {
+   // check if this node is the leader for this queue's partition
+   if (partition_mgr_ && !partition_mgr_->is_local_leader(req_.queue))
+   {
+      std::string leader = partition_mgr_->get_leader_endpoint(req_.queue);
+      if (!leader.empty())
+      {
+         buf_ = "REDIRECT " + leader + "\r\n";
+         return boost::asio::async_write(
+            socket_, boost::asio::buffer(buf_),
+            boost::bind(&handler::read_request, shared_from_this(), _1, _2));
+      }
+   }
+
    // round up the number of chunks we need, and fetch \r\n if it's just one chunk
-   push_stream_.open(queues_[req_.queue], (req_.num_bytes + chunk_size_ - 1) / chunk_size_, req_.set_sync);
+   queue::size_type chunks = (req_.num_bytes + chunk_size_ - 1) / chunk_size_;
+
+   if (req_.priority > 0 || req_.delay_ms > 0)
+      push_stream_.open(queues_[req_.queue], chunks, req_.set_sync,
+                        req_.priority, req_.delay_ms, queues_.get_timing_wheel());
+   else
+      push_stream_.open(queues_[req_.queue], chunks, req_.set_sync);
+
    queue::size_type remaining = req_.num_bytes - push_stream_.tell();
    queue::size_type required = remaining > chunk_size_ ? chunk_size_ : remaining + 2;
 

@@ -4,19 +4,23 @@
 #include <set>
 #include <string>
 #include <sstream>
+#include <memory>
+#include <utility>
 
 #include <boost/array.hpp>
 #include <boost/ptr_container/ptr_list.hpp>
-#include <boost/scoped_ptr.hpp>
 #include <boost/asio.hpp>
 #include <boost/function.hpp>
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/enable_shared_from_this.hpp>
+#include <boost/cstdint.hpp>
 
-#include <leveldb/db.h>
-#include <leveldb/comparator.h>
+#include "darner/storage/storage_engine.h"
+#include "darner/queue/priority_queue.h"
 
 namespace darner {
+
+class timing_wheel; // forward declaration
 
 /*
  * queue is a fifo queue that is O(log(queue size / cache size)) for pushing/popping.  it boasts these features:
@@ -24,6 +28,7 @@ namespace darner {
  * - an evented wait semantic for queue poppers
  * - popping is two-phase with a begin and an end. ending a pop can either erase it or return it back to the queue.
  * - large items are streamed in a chunk at a time
+ * - optional priority scheduling (8 levels) and delayed delivery
  *
  * all queue methods are synchronous except for wait(), which starts an async timer on the provided io_service.
  *
@@ -39,28 +44,35 @@ public:
    typedef boost::uint64_t size_type;
    typedef boost::function<void (const boost::system::error_code& error)> wait_callback;
 
-   // open or create the queue at the path
-   queue(boost::asio::io_service& ios, const std::string& path);
+   // key encoding helpers.  keys are 9 bytes: [1B type][8B big-endian id]
+   struct key_type
+   {
+      static const char KT_QUEUE = 1;
+      static const char KT_CHUNK = 2;
+      static const char KT_PRIORITY = 3;
+      static const char KT_DELAY = 4;
 
-   // destruct the queue, and delete the journal if destroy() was called
-   ~queue();
+      static std::string encode(char type, id_type id)
+      {
+         char buf[9];
+         buf[0] = type;
+         // big-endian encoding so default byte-wise comparison gives correct order
+         for (int i = 7; i >= 0; --i)
+         {
+            buf[1 + i] = static_cast<char>(id & 0xFF);
+            id >>= 8;
+         }
+         return std::string(buf, 9);
+      }
 
-   // wait up to wait_ms milliseconds for an item to become available, then call cb with success or timeout
-   void wait(size_type wait_ms, const wait_callback& cb);
-
-   // delete the journal upon destruction
-   void destroy();
-
-   // returns the number of items in the queue
-   size_type count() const;
-
-   // writes out stats (stuff like queue count) to a stream
-   void write_stats(const std::string& name, std::ostringstream& out) const;
-
-protected:
-
-   friend class iqstream;
-   friend class oqstream;
+      static std::pair<char, id_type> decode(const std::string& s)
+      {
+         id_type id = 0;
+         for (int i = 0; i < 8; ++i)
+            id = (id << 8) | static_cast<unsigned char>(s[1 + i]);
+         return std::make_pair(s[0], id);
+      }
+   };
 
    // queue item points to chunk item via a small metadata header
    class header_type
@@ -82,6 +94,29 @@ protected:
       void str(std::string& out) const;
    };
 
+   // open or create the queue at the path, using the given storage engine
+   queue(boost::asio::io_service& ios, const std::string& path, std::unique_ptr<storage_engine> engine);
+
+   // destruct the queue, and delete the journal if destroy() was called
+   ~queue();
+
+   // wait up to wait_ms milliseconds for an item to become available, then call cb with success or timeout
+   void wait(size_type wait_ms, const wait_callback& cb);
+
+   // delete the journal upon destruction
+   void destroy();
+
+   // returns the number of items in the queue
+   size_type count() const;
+
+   // writes out stats (stuff like queue count) to a stream
+   void write_stats(const std::string& name, std::ostringstream& out) const;
+
+protected:
+
+   friend class iqstream;
+   friend class oqstream;
+
    // queue methods aren't meant to be used directly.  instead create an iqstream or oqstream to use it
 
    /*
@@ -93,6 +128,21 @@ protected:
     * pushes a header to to the queue.  a header points to a range of chunks in a multi-chunk item.
     */
    void push(id_type& result, const header_type& header, bool sync);
+
+   /*
+    * pushes an item with priority and/or delay.
+    * priority: 0 = normal FIFO, 1-7 = priority level (higher = more important)
+    * delay_ms: 0 = immediate, >0 = delayed delivery
+    * tw: shared timing wheel for delayed messages (required if delay_ms > 0)
+    */
+   void push(id_type& result, const std::string& item, bool sync,
+             unsigned int priority, boost::uint32_t delay_ms, timing_wheel* tw);
+
+   /*
+    * called by timing wheel when a delayed message expires.
+    * moves the message from delay storage to the appropriate ready queue.
+    */
+   void on_delay_expired(id_type delay_id);
 
    /*
     * begins popping an item.  if no items are available, immediately returns false.  once an item pop is begun,
@@ -139,42 +189,6 @@ protected:
 
 private:
 
-   class key_type
-   {
-   public:
-
-      enum  { KT_QUEUE = 1, KT_CHUNK = 2 }; // a key can be either a queue or a chunk type
-
-      key_type() : type(KT_QUEUE), id(0) {}
-
-      key_type(char _type, id_type _id) : type(_type), id(_id) {}
-
-      key_type(const leveldb::Slice& s)
-      : type(s.data()[sizeof(id_type)]), id(*reinterpret_cast<const id_type*>(s.data())) {}
-
-      leveldb::Slice slice() const;
-
-      int compare(const key_type& other) const
-      {
-         if (type < other.type)
-            return -1;
-         else if (type > other.type)
-            return 1;
-         else if (id < other.id)
-            return -1;
-         else if (id > other.id)
-            return 1;
-         return 0;
-      }
-
-      unsigned char type;
-      id_type id;
-
-   private:
-
-      mutable boost::array<char, sizeof(id_type) + 1> buf_;
-   };
-
    // ties a set of results to a deadline timer
    struct waiter
    {
@@ -188,19 +202,6 @@ private:
       boost::asio::deadline_timer timer;
    };
 
-   // compare keys as native uint64's instead of lexically
-   class comparator : public leveldb::Comparator
-   {
-   public:
-      int Compare(const leveldb::Slice& a, const leveldb::Slice& b) const
-      {
-         return key_type(a).compare(key_type(b));
-      }
-      const char* Name() const { return "queue::comparator"; }
-      void FindShortestSeparator(std::string*, const leveldb::Slice&) const {}
-      void FindShortSuccessor(std::string*) const {}
-   };
-
    // any operation that adds to the queue should crank a wakeup
    void wake_up();
 
@@ -210,32 +211,10 @@ private:
    // compact the underlying journal, discarding deleted items
    void compact();
 
-   // some leveldb sugar:
+   std::unique_ptr<storage_engine> engine_;
+   priority_queue pq_;  // priority queue for priority messages
 
-   void put(const key_type& key, const std::string& value, bool sync = false)
-   {
-      leveldb::WriteOptions write_options;
-      write_options.sync = sync;
-      if (!journal_->Put(write_options, key.slice(), value).ok())
-         throw boost::system::system_error(boost::system::errc::io_error, boost::asio::error::get_system_category());
-   }
-
-   void get(const key_type& key, std::string& result)
-   {
-      if (!journal_->Get(leveldb::ReadOptions(), key.slice(), &result).ok())
-         throw boost::system::system_error(boost::system::errc::io_error, boost::asio::error::get_system_category());
-   }
-
-   void write(leveldb::WriteBatch& batch)
-   {
-      if (!journal_->Write(leveldb::WriteOptions(), &batch).ok())
-         throw boost::system::system_error(boost::system::errc::io_error, boost::asio::error::get_system_category());
-   }
-
-   boost::scoped_ptr<comparator> cmp_;
-   boost::scoped_ptr<leveldb::DB> journal_;
-
-   // journal has queue keys and chunk keys
+   // journal has queue keys, chunk keys, priority keys, and delay keys
    // layout of queue keys in journal is:
    // --- < opened/returned > --- | TAIL | --- < enqueued > --- | HEAD |
    // enqueued items are pushed to head and popped from tail
@@ -244,9 +223,10 @@ private:
    // layout of chunk store in journal is:
    // --- < stored > --- | HEAD |
 
-   key_type queue_head_;
-   key_type queue_tail_;
-   key_type chunks_head_;
+   id_type queue_head_;
+   id_type queue_tail_;
+   id_type chunks_head_;
+   id_type delay_head_;  // next id for delayed messages
 
    size_type items_open_; // an open item is < TAIL but not in returned_
    size_type bytes_evicted_; // after we've evicted 32MB from the journal, compress that evicted range

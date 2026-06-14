@@ -2,10 +2,13 @@
 #define __DARNER_QUEUE_OQSTREAM_H__
 
 #include <boost/shared_ptr.hpp>
+#include <boost/cstdint.hpp>
 
 #include "darner/queue/queue.h"
 
 namespace darner {
+
+class timing_wheel; // forward declaration
 
 class oqstream
 {
@@ -23,6 +26,15 @@ public:
    void open(boost::shared_ptr<queue> queue, queue::size_type chunks_count, bool sync = false);
 
    /*
+    * open with priority and delay support.
+    * priority: 0 = normal FIFO, 1-7 = priority level
+    * delay_ms: 0 = immediate, >0 = delayed delivery
+    * tw: shared timing wheel (required if delay_ms > 0)
+    */
+   void open(boost::shared_ptr<queue> queue, queue::size_type chunks_count, bool sync,
+             unsigned int priority, boost::uint32_t delay_ms, timing_wheel* tw);
+
+   /*
     * writes a chunk of the item. fails if more chunks are written than originally reserved.
     */
    void write(const std::string& chunk);
@@ -36,7 +48,7 @@ public:
     * returns the position in the stream in bytes.
     */
    queue::size_type tell() const { return header_.size; }
-   
+
 private:
 
    boost::shared_ptr<queue> queue_;
@@ -45,6 +57,9 @@ private:
    queue::header_type header_; // only set if it's multi-chunk
    queue::size_type chunk_pos_;
    bool sync_;
+   unsigned int priority_;
+   boost::uint32_t delay_ms_;
+   timing_wheel* tw_;
 };
 
 } // darner

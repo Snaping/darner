@@ -1,9 +1,12 @@
 #include <boost/test/unit_test.hpp>
 #include <boost/test/test_tools.hpp>
 
+#include <memory>
+
 #include "darner/queue/queue.h"
 #include "darner/queue/iqstream.h"
 #include "darner/queue/oqstream.h"
+#include "darner/storage/leveldb_engine.h"
 #include "fixtures/basic_queue.hpp"
 
 using namespace std;
@@ -101,7 +104,10 @@ BOOST_FIXTURE_TEST_CASE( test_queue_close_reopen, fixtures::basic_queue )
 
    oqs_.open(queue_, 1);
    oqs_.write(value);
-   queue_.reset(new darner::queue(ios_, (tmp_ / "queue").string()));
+   {
+      std::unique_ptr<darner::storage_engine> engine2(new darner::leveldb_engine());
+      queue_.reset(new darner::queue(ios_, (tmp_ / "queue").string(), std::move(engine2)));
+   }
    BOOST_REQUIRE_EQUAL(queue_->count(), 1);
 
    iqs_.open(queue_);
@@ -203,8 +209,11 @@ BOOST_FIXTURE_TEST_CASE( test_delete_queue, fixtures::basic_queue )
    queue_->destroy();
    BOOST_REQUIRE(!filesystem::exists(tmp_ / "queue"));
    BOOST_REQUIRE(filesystem::exists(tmp_ / "queue.0")); // first delete gets .0
-   darner::queue queue2(ios_, (tmp_ / "queue").string());
-   queue2.destroy();
+   {
+      std::unique_ptr<darner::storage_engine> engine2(new darner::leveldb_engine());
+      darner::queue queue2(ios_, (tmp_ / "queue").string(), std::move(engine2));
+      queue2.destroy();
+   }
    BOOST_REQUIRE(filesystem::exists(tmp_ / "queue.1")); // second delete gets .1
    queue_.reset();
    BOOST_REQUIRE(!filesystem::exists(tmp_ / "queue.0")); // finally, destroying the queue deletes the journal

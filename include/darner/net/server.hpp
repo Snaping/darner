@@ -11,21 +11,29 @@
 #include "darner/util/queue_map.hpp"
 #include "darner/net/request.h"
 #include "darner/net/handler.h"
+#include "darner/cluster/cluster_config.h"
+#include "darner/cluster/partition_manager.h"
 
 namespace darner {
 
 /*
- * server loads up the queues, handles accepts and spawns off clients for each new accept
+ * server loads up the queues, handles accepts and spawns off clients for each new accept.
+ * optionally integrates Raft for high availability when cluster config is provided.
  */
 class server
 {
 public:
 
    server(const std::string& data_path,
-          unsigned short listen_port)
+          unsigned short listen_port,
+          const std::string& storage_type = "rocksdb",
+          const cluster_config* ccfg = NULL)
    : listen_port_(listen_port),
      acceptor_(ios_),
-     queues_(ios_, data_path)
+     queues_(ios_, data_path, storage_type),
+     partition_mgr_(ccfg ? ccfg->num_partitions : 16,
+                    ccfg ? ccfg->node_id : 0,
+                    boost::bind(&server::resolve_partition_leader, this, _1))
    {
       // open the acceptor with the option to reuse the address (i.e. SO_REUSEADDR).
       boost::asio::ip::tcp::endpoint endpoint(boost::asio::ip::tcp::v4(), listen_port_);
@@ -35,7 +43,7 @@ public:
       acceptor_.listen();
 
       // get our first conn ready
-      handler_ = handler::ptr_type(new handler(ios_, parser_, queues_, stats_));
+      handler_ = handler::ptr_type(new handler(ios_, parser_, queues_, stats_, 1024, &partition_mgr_));
 
       // pump the first async accept into the loop
       acceptor_.async_accept(handler_->socket(),
@@ -62,9 +70,15 @@ private:
 
       handler_->start();
 
-      handler_ = handler::ptr_type(new handler(ios_, parser_, queues_, stats_));
+      handler_ = handler::ptr_type(new handler(ios_, parser_, queues_, stats_, 1024, &partition_mgr_));
       acceptor_.async_accept(handler_->socket(),
          boost::bind(&server::handle_accept, this, boost::asio::placeholders::error));
+   }
+
+   std::string resolve_partition_leader(int partition_id)
+   {
+      // in standalone mode, this node handles everything
+      return "self";
    }
 
    unsigned short listen_port_;
@@ -78,6 +92,7 @@ private:
    stats stats_;
    handler::ptr_type handler_;
    boost::thread runner_;
+   partition_manager partition_mgr_;
 };
 
 } // darner

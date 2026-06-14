@@ -13,8 +13,10 @@
 #include "darner/util/stats.hpp"
 #include "darner/queue/iqstream.h"
 #include "darner/queue/oqstream.h"
+#include "darner/queue/timing_wheel.h"
 #include "darner/util/queue_map.hpp"
 #include "darner/net/request.h"
+#include "darner/cluster/partition_manager.h"
 
 namespace darner {
 
@@ -26,7 +28,7 @@ public:
    typedef boost::shared_ptr<handler> ptr_type;
 
    handler(boost::asio::io_service& ios, request_parser& parser, queue_map& queues, stats& _stats,
-      queue::size_type chunk_size = 1024);
+      queue::size_type chunk_size = 1024, partition_manager* pmgr = NULL);
 
    ~handler();
 
@@ -119,6 +121,7 @@ private:
    request_parser& parser_;
    queue_map& queues_;
    stats& stats_;
+   partition_manager* partition_mgr_;
    boost::asio::streambuf in_;
    std::vector<char> header_buf_;
    std::string buf_;
