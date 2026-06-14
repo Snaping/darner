@@ -4,18 +4,15 @@
 #include <boost/lexical_cast.hpp>
 #include <boost/filesystem/operations.hpp>
 
-#include <leveldb/iterator.h>
-#include <leveldb/write_batch.h>
-
+#include "darner/storage/storage.h"
 #include "darner/util/log.h"
 
 using namespace std;
 using namespace boost;
 using namespace darner;
 
-queue::queue(asio::io_service& ios, const string& path)
-: cmp_(new comparator()),
-  queue_head_(key_type::KT_QUEUE, 0),
+queue::queue(asio::io_service& ios, const string& path, const string& backend)
+: queue_head_(key_type::KT_QUEUE, 0),
   queue_tail_(key_type::KT_QUEUE, 0),
   chunks_head_(key_type::KT_CHUNK, 0),
   items_open_(0),
@@ -23,32 +20,28 @@ queue::queue(asio::io_service& ios, const string& path)
   destroy_(false),
   wake_up_it_(waiters_.begin()),
   ios_(ios),
-  path_(path)
+  path_(path),
+  backend_(backend)
 {
-   leveldb::Options options;
-   options.create_if_missing = true;
-   options.comparator = cmp_.get();
-   leveldb::DB* pdb;
-   if (!leveldb::DB::Open(options, path, &pdb).ok())
-      throw runtime_error("can't open journal: " + path);
-   journal_.reset(pdb);
+   journal_ = open_storage(backend_, path_, &queue::compare_keys);
+
    // get head and tail of queue
-   scoped_ptr<leveldb::Iterator> it(journal_->NewIterator(leveldb::ReadOptions()));
-   it->Seek(key_type(key_type::KT_QUEUE, 0).slice());
-   if (it->Valid())
+   boost::shared_ptr<storage::iterator> it = journal_->new_iterator();
+   it->seek(key_type(key_type::KT_QUEUE, 0).str());
+   if (it->valid())
    {
       queue_tail_ = key_type(it->key());
-      it->Seek(key_type(key_type::KT_CHUNK, 0).slice());
-      if (!it->Valid())
+      it->seek(key_type(key_type::KT_CHUNK, 0).str());
+      if (!it->valid())
       {
-         it->SeekToLast();
+         it->seek_to_last();
          queue_head_.id = key_type(it->key()).id + 1;
       }
       else // we have chunks!  so fetch chunks head too
       {
-         it->Prev();
+         it->prev();
          queue_head_.id = key_type(it->key()).id + 1;
-         it->SeekToLast();
+         it->seek_to_last();
          chunks_head_.id = key_type(it->key()).id + 1;
       }
    }
@@ -83,13 +76,7 @@ void queue::destroy()
    journal_.reset();
    boost::filesystem::rename(path_, new_path);
 
-   leveldb::DB* pdb;
-   leveldb::Options options;
-   options.comparator = cmp_.get();
-   if (!leveldb::DB::Open(options, new_path, &pdb).ok())
-      throw runtime_error("can't open journal: " + path_); // should never happen, but fatal if it does
-
-   journal_.reset(pdb);
+   journal_ = open_storage(backend_, new_path, &queue::compare_keys);
    path_ = new_path;
    destroy_ = true;
 }
@@ -127,7 +114,7 @@ void queue::push(id_type& result, const header_type& header, bool sync)
 
    header.str(buf);
 
-   put(queue_head_.slice(), buf, sync);
+   put(queue_head_, buf, sync);
 
    result = queue_head_.id++;
 
@@ -174,22 +161,22 @@ void queue::pop_end(bool erase, id_type id, const header_type& header)
 {
    if (erase)
    {
-      leveldb::WriteBatch batch;
-      batch.Delete(key_type(key_type::KT_QUEUE, id).slice());
+      storage::batch batch;
+      batch.remove(key_type(key_type::KT_QUEUE, id).str());
 
       if (header.end > 1) // multi-chunk?
       {
          for (key_type k(key_type::KT_CHUNK, header.beg); k.id != header.end; ++k.id)
-            batch.Delete(k.slice());
+            batch.remove(k.str());
       }
 
-      write(batch);
+      journal_->write(batch);
 
       bytes_evicted_ += header.size;
 
-      // leveldb is conservative about reclaiming deleted keys from its underlying journal.  let's amortize this
+      // the backend is conservative about reclaiming deleted keys from its underlying journal.  let's amortize this
       // reclamation cost by compacting the evicted range when it reaches 32MB in size.  note that this size may be
-      // different than what's on disk, because of snappy compression
+      // different than what's on disk, because of compression
       if (bytes_evicted_ > 33554432)
       {
          compact();
@@ -224,12 +211,12 @@ void queue::read_chunk(string& result, id_type chunk_key)
 
 void queue::erase_chunks(const header_type& header)
 {
-   leveldb::WriteBatch batch;
+   storage::batch batch;
 
    for (key_type k(key_type::KT_CHUNK, header.beg); k.id != header.end; ++k.id)
-      batch.Delete(k.slice());
+      batch.remove(k.str());
 
-   write(batch);
+   journal_->write(batch);
 }
 
 // private:
@@ -258,29 +245,27 @@ void queue::waiter_wakeup(const system::error_code& e, ptr_list<queue::waiter>::
 
 void queue::compact()
 {
-   scoped_ptr<leveldb::Iterator> it(journal_->NewIterator(leveldb::ReadOptions()));
+   boost::shared_ptr<storage::iterator> it = journal_->new_iterator();
 
    // compact queue range first
    key_type kq_beg(key_type::KT_QUEUE, 0);
-   it->Seek(kq_beg.slice());
-   if (!it->Valid())
+   it->seek(kq_beg.str());
+   if (!it->valid())
       return;
 
    key_type kq_end(it->key());
-   --kq_end.id; // leveldb::CompactRange is inclusive [beg, end]
-   leveldb::Slice sq_beg = kq_beg.slice(), sq_end = kq_end.slice();
-   journal_->CompactRange(&sq_beg, &sq_end);
+   --kq_end.id; // compact_range is inclusive [beg, end]
+   journal_->compact_range(kq_beg.str(), kq_end.str());
 
    // now compact chunk range
    key_type kc_beg(key_type::KT_CHUNK, 0);
-   it->Seek(kc_beg.slice());
-   if (!it->Valid())
+   it->seek(kc_beg.str());
+   if (!it->valid())
       return log::INFO("queue<%1%>: compacted queue range to %2%", path_, kq_end.id);
 
    key_type kc_end(it->key());
    --kc_end.id;
-   leveldb::Slice sc_beg = kc_beg.slice(), sc_end = kc_end.slice();
-   journal_->CompactRange(&sc_beg, &sc_end);
+   journal_->compact_range(kc_beg.str(), kc_end.str());
    log::INFO("queue<%1%>: compacted queue range to %2%, chunk range to %3%", path_, kq_end.id, kc_end.id);
 }
 
@@ -290,10 +275,15 @@ void queue::header_type::str(std::string& out) const
    out = string(reinterpret_cast<const char *>(this), sizeof(header_type)) + '\1' + '\0';
 }
 
-leveldb::Slice queue::key_type::slice() const
+std::string queue::key_type::str() const
 {
-   *reinterpret_cast<id_type*>(&buf_[0]) = id;
-   buf_[sizeof(id_type)] = type;
-   return leveldb::Slice(&buf_[0], sizeof(buf_));
+   std::string out(sizeof(id_type) + 1, '\0');
+   *reinterpret_cast<id_type*>(&out[0]) = id;
+   out[sizeof(id_type)] = type;
+   return out;
 }
 
+int queue::compare_keys(const std::string& a, const std::string& b)
+{
+   return key_type(a).compare(key_type(b));
+}

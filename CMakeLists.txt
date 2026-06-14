@@ -10,6 +10,17 @@ ADD_DEFINITIONS(-Wall -Wno-return-type -O2 -g -DNDEBUG -DDARNER_VERSION="${DARNE
 
 INCLUDE_DIRECTORIES(include)
 
+# rocksdb storage backend is optional; enable with -DUSE_ROCKSDB=ON.  when on, the storage factory
+# (src/storage/storage.cpp) compiles its rocksdb branch via DARNER_HAVE_ROCKSDB and we build + link
+# the rocksdb adapter.  when off, nothing in darner includes rocksdb headers or links rocksdb.
+OPTION(USE_ROCKSDB "build the rocksdb storage backend" OFF)
+
+IF(USE_ROCKSDB)
+   ADD_DEFINITIONS(-DDARNER_HAVE_ROCKSDB)
+   SET(ROCKSDB_STORAGE src/storage/rocksdb_storage)
+   SET(ROCKSDB_LIB rocksdb)
+ENDIF()
+
 ADD_EXECUTABLE(darner
                src/net/handler
                src/net/request
@@ -17,6 +28,9 @@ ADD_EXECUTABLE(darner
                src/queue/iqstream
                src/queue/oqstream
                src/queue/queue
+               src/storage/storage
+               src/storage/leveldb_storage
+               ${ROCKSDB_STORAGE}
                src/main
                )
 
@@ -29,6 +43,9 @@ ADD_EXECUTABLE(test
                src/queue/iqstream
                src/queue/oqstream
                src/queue/queue
+               src/storage/storage
+               src/storage/leveldb_storage
+               ${ROCKSDB_STORAGE}
                src/util/log
                tests/queue
                tests/request
@@ -37,8 +54,8 @@ ADD_EXECUTABLE(test
 
 FIND_PACKAGE(Boost 1.40.0 COMPONENTS thread system program_options unit_test_framework filesystem)
 
-TARGET_LINK_LIBRARIES(darner pthread ${Boost_LIBRARIES} leveldb snappy)
+TARGET_LINK_LIBRARIES(darner pthread ${Boost_LIBRARIES} leveldb snappy ${ROCKSDB_LIB})
 TARGET_LINK_LIBRARIES(db ${Boost_LIBRARIES})
-TARGET_LINK_LIBRARIES(test pthread ${Boost_LIBRARIES} leveldb snappy)
+TARGET_LINK_LIBRARIES(test pthread ${Boost_LIBRARIES} leveldb snappy ${ROCKSDB_LIB})
 
 INSTALL(TARGETS darner DESTINATION bin)

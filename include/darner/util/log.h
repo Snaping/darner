@@ -9,7 +9,6 @@
 
 #include <boost/thread/mutex.hpp>
 #include <boost/format.hpp>
-#include <leveldb/db.h>
 
 #ifdef WIN32
 // defined in wingdi.h

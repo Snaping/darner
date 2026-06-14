@@ -22,10 +22,11 @@ class server
 public:
 
    server(const std::string& data_path,
-          unsigned short listen_port)
+          unsigned short listen_port,
+          const std::string& backend = "leveldb")
    : listen_port_(listen_port),
      acceptor_(ios_),
-     queues_(ios_, data_path)
+     queues_(ios_, data_path, backend)
    {
       // open the acceptor with the option to reuse the address (i.e. SO_REUSEADDR).
       boost::asio::ip::tcp::endpoint endpoint(boost::asio::ip::tcp::v4(), listen_port_);

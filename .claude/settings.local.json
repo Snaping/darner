@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cmake --version)",
+      "Bash(command -v g++ cl)",
+      "Bash(command -v vcpkg)",
+      "Bash(echo VCPKG_ROOT=$VCPKG_ROOT)",
+      "Bash(for p:*)",
+      "Bash(do for:*)",
+      "Bash(PFX=/d/Env/src/build/build_tools/x86_64-14.1.0-release-posix-seh-ucrt-rt_v12-rev0/mingw64)",
+      "Bash(for d:*)",
+      "Bash(do test:*)",
+      "Bash(done)",
+      "Read(//d/WorkSpace/Agent/MultiSoloSpace/612/darner/$PFX/**)",
+      "Bash(for r:*)",
+      "Read(//d/Env/**)"
+    ]
+  }
+}

@@ -1,6 +1,9 @@
 #ifndef __TESTS_FIXTURES_BASIC_QUEUE_HPP__
 #define __TESTS_FIXTURES_BASIC_QUEUE_HPP__
 
+#include <cstdlib>
+#include <string>
+
 #include <boost/thread.hpp>
 #include <boost/version.hpp>
 #include <boost/bind.hpp>
@@ -29,7 +32,10 @@ public:
 #endif
    {
       boost::filesystem::create_directory(tmp_);
-      queue_.reset(new darner::queue(ios_, (tmp_ / "queue").string()));
+      // let the same test binary run against either backend; default leveldb (see DARNER_TEST_BACKEND)
+      const char* backend_env = std::getenv("DARNER_TEST_BACKEND");
+      std::string backend = backend_env ? backend_env : "leveldb";
+      queue_.reset(new darner::queue(ios_, (tmp_ / "queue").string(), backend));
    }
 
    virtual ~basic_queue()

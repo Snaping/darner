@@ -30,12 +30,14 @@ int main(int argc, char * argv[])
    // options allow both on command line and in a config file
    int port;
    string data_path;
+   string storage;
 
    po::options_description config("Configuration");
    config.add_options()
       ("debug", "debug (verbose) output")
       ("port,p", po::value<int>(&port)->default_value(22133), "port upon which to listen")
       ("data,d", po::value<string>(&data_path)->default_value("data"), "data directory")
+      ("storage", po::value<string>(&storage)->default_value("leveldb"), "storage backend (leveldb or rocksdb)")
   ;
 
    po::options_description cmdline_options;
@@ -103,6 +105,7 @@ int main(int argc, char * argv[])
    log::INFO("build: %1% (%2%) v%3% (c) Wavii, Inc.", __DATE__, __TIME__, DARNER_VERSION);
    log::INFO("listening on port: %1%", port);
    log::INFO("data dir: %1%", data_path);
+   log::INFO("storage backend: %1%", storage);
    if (vm.count("debug"))
       log::INFO("debug logging is turned ON");
 
@@ -116,7 +119,7 @@ int main(int argc, char * argv[])
 
    log::INFO("starting up");
 
-   server srv(data_path, port);
+   server srv(data_path, port, storage);
 
    // Restore previous signals.
    pthread_sigmask(SIG_SETMASK, &old_mask, 0);

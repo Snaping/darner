@@ -5,16 +5,14 @@
 #include <string>
 #include <sstream>
 
-#include <boost/array.hpp>
 #include <boost/ptr_container/ptr_list.hpp>
-#include <boost/scoped_ptr.hpp>
+#include <boost/shared_ptr.hpp>
 #include <boost/asio.hpp>
 #include <boost/function.hpp>
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/enable_shared_from_this.hpp>
 
-#include <leveldb/db.h>
-#include <leveldb/comparator.h>
+#include "darner/storage/storage.h"
 
 namespace darner {
 
@@ -27,7 +25,10 @@ namespace darner {
  *
  * all queue methods are synchronous except for wait(), which starts an async timer on the provided io_service.
  *
- * queue is not thread-safe, it assumes a single-thread calling and operating the provided io_service
+ * queue is not thread-safe, it assumes a single-thread calling and operating the provided io_service.
+ *
+ * the queue persists through a pluggable storage backend (see darner/storage/storage.h); the backend is
+ * selected by name at construction ("leveldb" or "rocksdb").
  */
 class queue : public boost::enable_shared_from_this<queue>
 {
@@ -39,8 +40,8 @@ public:
    typedef boost::uint64_t size_type;
    typedef boost::function<void (const boost::system::error_code& error)> wait_callback;
 
-   // open or create the queue at the path
-   queue(boost::asio::io_service& ios, const std::string& path);
+   // open or create the queue at the path, persisting through the named storage backend
+   queue(boost::asio::io_service& ios, const std::string& path, const std::string& backend = "leveldb");
 
    // destruct the queue, and delete the journal if destroy() was called
    ~queue();
@@ -149,10 +150,11 @@ private:
 
       key_type(char _type, id_type _id) : type(_type), id(_id) {}
 
-      key_type(const leveldb::Slice& s)
-      : type(s.data()[sizeof(id_type)]), id(*reinterpret_cast<const id_type*>(s.data())) {}
+      key_type(const std::string& s)
+      : type(s[sizeof(id_type)]), id(*reinterpret_cast<const id_type*>(s.data())) {}
 
-      leveldb::Slice slice() const;
+      // serialize the key to a byte string (id first as native uint64, then the type byte)
+      std::string str() const;
 
       int compare(const key_type& other) const
       {
@@ -169,11 +171,11 @@ private:
 
       unsigned char type;
       id_type id;
-
-   private:
-
-      mutable boost::array<char, sizeof(id_type) + 1> buf_;
    };
+
+   // orders two serialized keys as native uint64's (by type, then id) instead of lexically.
+   // handed to the storage backend so it stores keys in darner's native order.
+   static int compare_keys(const std::string& a, const std::string& b);
 
    // ties a set of results to a deadline timer
    struct waiter
@@ -188,19 +190,6 @@ private:
       boost::asio::deadline_timer timer;
    };
 
-   // compare keys as native uint64's instead of lexically
-   class comparator : public leveldb::Comparator
-   {
-   public:
-      int Compare(const leveldb::Slice& a, const leveldb::Slice& b) const
-      {
-         return key_type(a).compare(key_type(b));
-      }
-      const char* Name() const { return "queue::comparator"; }
-      void FindShortestSeparator(std::string*, const leveldb::Slice&) const {}
-      void FindShortSuccessor(std::string*) const {}
-   };
-
    // any operation that adds to the queue should crank a wakeup
    void wake_up();
 
@@ -210,30 +199,17 @@ private:
    // compact the underlying journal, discarding deleted items
    void compact();
 
-   // some leveldb sugar:
+   // some storage sugar:
 
    void put(const key_type& key, const std::string& value, bool sync = false)
    {
-      leveldb::WriteOptions write_options;
-      write_options.sync = sync;
-      if (!journal_->Put(write_options, key.slice(), value).ok())
-         throw boost::system::system_error(boost::system::errc::io_error, boost::asio::error::get_system_category());
+      journal_->put(key.str(), value, sync);
    }
 
    void get(const key_type& key, std::string& result)
    {
-      if (!journal_->Get(leveldb::ReadOptions(), key.slice(), &result).ok())
-         throw boost::system::system_error(boost::system::errc::io_error, boost::asio::error::get_system_category());
+      journal_->get(key.str(), result);
    }
-
-   void write(leveldb::WriteBatch& batch)
-   {
-      if (!journal_->Write(leveldb::WriteOptions(), &batch).ok())
-         throw boost::system::system_error(boost::system::errc::io_error, boost::asio::error::get_system_category());
-   }
-
-   boost::scoped_ptr<comparator> cmp_;
-   boost::scoped_ptr<leveldb::DB> journal_;
 
    // journal has queue keys and chunk keys
    // layout of queue keys in journal is:
@@ -260,6 +236,8 @@ private:
 
    boost::asio::io_service& ios_;
    std::string path_;
+   std::string backend_;
+   boost::shared_ptr<storage> journal_;
 };
 
 } // darner
